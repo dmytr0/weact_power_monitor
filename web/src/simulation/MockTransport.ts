@@ -4,6 +4,7 @@ import { Command, FRAME_TERMINATOR, READ_FLAG } from "../weact/commands";
 
 export class MockPowerMonitorTransport implements ByteTransport {
   private readonly listeners = new Set<(bytes: Uint8Array) => void>();
+  private maximums = { voltageV: 0, currentA: 0, powerW: 0 };
   private startedAt = performance.now();
   private currentPdo = { id: 4, voltageMv: 9000, currentMa: 3000 };
   private readonly fixed = [
@@ -48,6 +49,9 @@ export class MockPowerMonitorTransport implements ByteTransport {
       const data = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
       this.currentPdo = { id: payload[0], voltageMv: data.getUint16(1, true), currentMa: data.getUint16(3, true) };
     }
+    if (command === Command.OutputDataMaxReset) {
+      this.maximums = { voltageV: 0, currentA: 0, powerW: 0 };
+    }
     if (command === Command.SystemFactoryReset) {
       this.currentPdo = { id: 1, voltageMv: 5000, currentMa: 3000 };
     }
@@ -65,7 +69,7 @@ export class MockPowerMonitorTransport implements ByteTransport {
     const voltageV = this.currentPdo.voltageMv / 1000 + ripple;
     const currentA = 1.15 + Math.sin(now / 700) * 0.18;
     const powerW = voltageV * currentA;
-    const measurement = (): Uint8Array => {
+    const measurement = ({ voltageV, currentA, powerW }: typeof this.maximums): Uint8Array => {
       const payload = new Uint8Array(12);
       const data = new DataView(payload.buffer);
       data.setUint32(0, Math.round(voltageV * 1000), true);
@@ -78,15 +82,14 @@ export class MockPowerMonitorTransport implements ByteTransport {
       case Command.WhoAmI: return variable("PowerMonitorMiniV1");
       case Command.SystemVersion: return variable("V1.0.1.0");
       case Command.SystemSerialNumber: return variable("DEMO-52840");
-      case Command.OutputData: return fixed(measurement());
-      case Command.OutputDataMax: {
-        const payload = measurement();
-        const data = new DataView(payload.buffer);
-        data.setUint32(0, 20130, true);
-        data.setInt32(4, 31800, true);
-        data.setUint32(8, 64100, true);
-        return fixed(payload);
-      }
+      case Command.OutputData:
+        this.maximums = {
+          voltageV: Math.max(this.maximums.voltageV, voltageV),
+          currentA: Math.max(this.maximums.currentA, currentA),
+          powerW: Math.max(this.maximums.powerW, powerW)
+        };
+        return fixed(measurement({ voltageV, currentA, powerW }));
+      case Command.OutputDataMax: return fixed(measurement(this.maximums));
       case Command.MahMwh: {
         const payload = new Uint8Array(8);
         const data = new DataView(payload.buffer);

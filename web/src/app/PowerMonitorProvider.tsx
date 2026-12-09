@@ -31,6 +31,9 @@ export interface MonitorState {
   isDemo: boolean;
   measurement?: Measurement;
   maximums?: MaximumReading;
+  averages?: Measurement;
+  statisticsSampleCount: number;
+  chartRevision: number;
   energy?: EnergyReading;
   uptimeSeconds?: number;
   inputType?: InputType;
@@ -57,7 +60,7 @@ export interface MonitorActions {
   setChartWindowSeconds: (value: number) => void;
   startRecording: (note: string) => Promise<void>;
   stopRecording: () => Promise<void>;
-  resetMaximums: () => Promise<void>;
+  resetMonitoring: () => Promise<void>;
   setPdo: (id: number, voltageMv: number, currentMa: number) => Promise<void>;
   refreshAdvanced: () => Promise<void>;
   saveRshunt: (value: number) => Promise<void>;
@@ -76,6 +79,8 @@ const initialState: MonitorState = {
   status: "disconnected",
   isDemo: false,
   samples: [],
+  statisticsSampleCount: 0,
+  chartRevision: 0,
   logs: [],
   diagnostics: { requests: 0, responses: 0, timeouts: 0, retries: 0, parserErrors: 0 },
   sessions: [],
@@ -180,13 +185,20 @@ export const PowerMonitorProvider = ({ children }: { children: ReactNode }): Rea
     const now = Date.now();
     try {
       const measurement = await protocol.outputData();
+      if (run !== pollRunRef.current) return;
       const sample: ChartSample = { ...measurement, timestamp: now, elapsedMs: activeSessionRef.current ? now - activeSessionRef.current.startedAt : 0 };
       setState((previous) => {
+        const statisticsSampleCount = previous.statisticsSampleCount + 1;
+        const average = (key: keyof Measurement) => {
+          const prior = previous.averages?.[key] ?? 0;
+          return prior + (measurement[key] - prior) / statisticsSampleCount;
+        };
+        const averages = { voltageV: average("voltageV"), currentA: average("currentA"), powerW: average("powerW") };
         const lowerBound = now - chartWindowRef.current * 1000;
         const samples = [...previous.samples, sample].filter((item) => item.timestamp >= lowerBound).slice(-10_000);
         const session = activeSessionRef.current;
         if (session) session.sampleCount += 1;
-        return { ...previous, measurement, samples, activeSession: session ? { ...session } : undefined, lastError: undefined, diagnostics: queueRef.current?.stats ?? previous.diagnostics, transportStats: transportRef.current?.stats };
+        return { ...previous, measurement, samples, averages, statisticsSampleCount, activeSession: session ? { ...session } : undefined, lastError: undefined, diagnostics: queueRef.current?.stats ?? previous.diagnostics, transportStats: transportRef.current?.stats };
       });
       if (activeSessionRef.current) {
         recordingBufferRef.current.push(sample);
@@ -197,8 +209,9 @@ export const PowerMonitorProvider = ({ children }: { children: ReactNode }): Rea
         const maximums = await protocol.outputDataMax();
         const energy = await protocol.mahMwh();
         const uptimeSeconds = await protocol.uptime();
-        update({ maximums, energy, uptimeSeconds });
+        if (run === pollRunRef.current) update({ maximums, energy, uptimeSeconds });
       }
+      if (run !== pollRunRef.current) return;
       if (now - inputAtRef.current >= 2000) {
         inputAtRef.current = now;
         const inputType = await protocol.inputType();
@@ -207,7 +220,7 @@ export const PowerMonitorProvider = ({ children }: { children: ReactNode }): Rea
         if (inputType !== "pd") pdLoadedRef.current = false;
       }
     } catch (error) {
-      update({ lastError: toErrorMessage(error), diagnostics: queueRef.current?.stats ?? initialState.diagnostics });
+      if (run === pollRunRef.current) update({ lastError: toErrorMessage(error), diagnostics: queueRef.current?.stats ?? initialState.diagnostics });
     } finally {
       if (pollingRef.current && run === pollRunRef.current) {
         pollTimerRef.current = setTimeout(() => void poll(run), Math.max(50, 1000 / pollRateRef.current));
@@ -251,7 +264,11 @@ export const PowerMonitorProvider = ({ children }: { children: ReactNode }): Rea
 
   const connect = useCallback(async (demo = false) => {
     await disconnect();
-    update({ status: "connecting", lastError: undefined, notice: undefined, samples: [], logs: [], isDemo: demo });
+    setState((previous) => ({
+      ...previous, status: "connecting", lastError: undefined, notice: undefined,
+      samples: [], maximums: undefined, averages: undefined, statisticsSampleCount: 0,
+      chartRevision: previous.chartRevision + 1, logs: [], isDemo: demo
+    }));
     pdLoadedRef.current = false;
     const transport: RuntimeTransport = demo ? new MockPowerMonitorTransport() : new BrowserBleTransport();
     transportRef.current = transport;
@@ -340,7 +357,27 @@ export const PowerMonitorProvider = ({ children }: { children: ReactNode }): Rea
     update({ notice: "Command sent to device", diagnostics: queueRef.current?.stats ?? initialState.diagnostics });
   }, [recordEvent, update]);
 
-  const resetMaximums = useCallback(() => withProtocol((protocol) => protocol.resetMaximums(), { type: "configuration", message: "Maximum values reset" }), [withProtocol]);
+  const resetMonitoring = useCallback(async () => {
+    const protocol = protocolRef.current;
+    if (!protocol || !pollingRef.current) return;
+    stopPolling();
+    const run = pollRunRef.current;
+    try {
+      await protocol.resetMaximums();
+      if (run !== pollRunRef.current || protocolRef.current !== protocol) return;
+      metadataAtRef.current = Date.now();
+      setState((previous) => ({
+        ...previous, samples: [], maximums: undefined, averages: undefined,
+        statisticsSampleCount: 0, chartRevision: previous.chartRevision + 1,
+        lastError: undefined
+      }));
+      await recordEvent({ type: "configuration", message: "Maximum values reset" });
+    } catch (error) {
+      if (protocolRef.current === protocol) update({ lastError: toErrorMessage(error) });
+    } finally {
+      if (run === pollRunRef.current && protocolRef.current === protocol) startPolling();
+    }
+  }, [recordEvent, startPolling, stopPolling, update]);
   const setPdo = useCallback(async (id: number, voltageMv: number, currentMa: number) => {
     // A PD request makes the PowerMonitor renegotiate its input contract.
     // Do not interleave periodic UART reads with that transition.
@@ -390,7 +427,7 @@ export const PowerMonitorProvider = ({ children }: { children: ReactNode }): Rea
   }, [loadSessionList, update]);
   const dismissMessage = useCallback(() => update({ lastError: undefined, notice: undefined }), [update]);
 
-  const value = useMemo(() => ({ ...state, connect, disconnect, setPollRateHz, setChartWindowSeconds, startRecording, stopRecording, resetMaximums, setPdo, refreshAdvanced, saveRshunt, saveIna, saveOffsets, restart, factoryReset, clearLogs, loadSession, deleteSession, importArchive, dismissMessage }), [state, connect, disconnect, setPollRateHz, setChartWindowSeconds, startRecording, stopRecording, resetMaximums, setPdo, refreshAdvanced, saveRshunt, saveIna, saveOffsets, restart, factoryReset, clearLogs, loadSession, deleteSession, importArchive, dismissMessage]);
+  const value = useMemo(() => ({ ...state, connect, disconnect, setPollRateHz, setChartWindowSeconds, startRecording, stopRecording, resetMonitoring, setPdo, refreshAdvanced, saveRshunt, saveIna, saveOffsets, restart, factoryReset, clearLogs, loadSession, deleteSession, importArchive, dismissMessage }), [state, connect, disconnect, setPollRateHz, setChartWindowSeconds, startRecording, stopRecording, resetMonitoring, setPdo, refreshAdvanced, saveRshunt, saveIna, saveOffsets, restart, factoryReset, clearLogs, loadSession, deleteSession, importArchive, dismissMessage]);
   return <MonitorContext.Provider value={value}>{children}</MonitorContext.Provider>;
 };
 

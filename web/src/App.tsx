@@ -191,7 +191,13 @@ export default function App(): ReactElement {
         <div className="device-inline"><span>{t("input")}</span><strong>{monitor.inputType?.toUpperCase() ?? "—"}</strong></div>
         <div className="device-inline"><span>{t("uptime")}</span><strong>{duration(monitor.uptimeSeconds)}</strong></div>
         <div className="toolbar recording-inline">{monitor.activeSession ? <><span className="recording-status">● {monitor.activeSession.sampleCount}</span><button type="button" className="danger-button" onClick={() => void monitor.stopRecording()}>{t("stopRecording")}</button></> : <><input aria-label={t("note")} value={recordNote} onChange={(event) => setRecordNote(event.target.value)} placeholder={t("note")} maxLength={240} /><button type="button" className="primary-button" disabled={!connected} onClick={() => void monitor.startRecording(recordNote)}>{t("startRecording")}</button></>}</div>
-        <div className="maximum-inline"><span>{t("maximums")}</span><strong>{decimal(monitor.maximums?.voltageV)} V · {decimal(monitor.maximums?.currentA)} A · {decimal(monitor.maximums?.powerW)} W</strong><button type="button" className="quiet-button" disabled={!connected} onClick={() => void monitor.resetMaximums()}>{t("resetMaximums")}</button></div>
+        <div className="statistics-inline">
+          <div className="statistics-values">
+            <span>{t("maximums")}</span><strong>{decimal(monitor.maximums?.voltageV)} V · {decimal(monitor.maximums?.currentA)} A · {decimal(monitor.maximums?.powerW)} W</strong>
+            <span>{t("averages")}</span><strong>{decimal(monitor.averages?.voltageV)} V · {decimal(monitor.averages?.currentA)} A · {decimal(monitor.averages?.powerW)} W</strong>
+          </div>
+          <button type="button" className="quiet-button" disabled={!connected} title={t("resetMonitoringHint")} onClick={() => void monitor.resetMonitoring()}>{t("resetMonitoring")}</button>
+        </div>
       </section>
 
       <section className="monitor-workspace">
@@ -202,7 +208,7 @@ export default function App(): ReactElement {
           <Metric label={t("capacity")} value={decimal(monitor.energy?.mah, 0)} unit="mAh" accent="blue" />
           <Metric label={t("energy")} value={decimal(monitor.energy?.mwh, 0)} unit="mWh" accent="blue" />
         </aside>
-        <MeasurementChart samples={monitor.samples} rollingSeconds={monitor.chartWindowSeconds} theme={theme} />
+        <MeasurementChart chartRevision={monitor.chartRevision} samples={monitor.samples} rollingSeconds={monitor.chartWindowSeconds} theme={theme} />
       </section>
 
       <section className="two-column">

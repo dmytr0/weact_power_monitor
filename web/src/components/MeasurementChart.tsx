@@ -7,6 +7,7 @@ import { downloadText } from "../recording/archive";
 
 interface MeasurementChartProps {
   samples: ChartSample[];
+  chartRevision: number;
   rollingSeconds: number;
   theme: "light" | "dark";
 }
@@ -17,17 +18,18 @@ const Plot = createPlotlyComponent(Plotly);
 const traceNames = ["voltage", "current", "power"] as const;
 type TraceName = (typeof traceNames)[number];
 
-export const MeasurementChart = ({ samples, rollingSeconds, theme }: MeasurementChartProps): ReactElement => {
+export const MeasurementChart = ({ samples, rollingSeconds, theme, chartRevision }: MeasurementChartProps): ReactElement => {
   const { t } = useTranslation();
   const plotRef = useRef<{ el?: HTMLElement } | null>(null);
-  const [frozenSamples, setFrozenSamples] = useState<ChartSample[] | undefined>();
+  const [snapshot, setSnapshot] = useState<{ samples: ChartSample[]; revision: number }>();
+  const frozenSamples = snapshot?.revision === chartRevision ? snapshot.samples : undefined;
   const [traceVisible, setTraceVisible] = useState<Record<TraceName, boolean>>({ voltage: true, current: true, power: true });
   const displayedSamples = frozenSamples ?? samples;
   const hasSamples = displayedSamples.length > 0;
   const times = displayedSamples.map((sample) => new Date(sample.timestamp));
   const colors = theme === "dark"
-    ? { voltage: "#b5c492", current: "#99ad6e", power: "#e8ecdb", surface: "#363f28", ink: "#e8ecdb", grid: "#4b5932" }
-    : { voltage: "#60723e", current: "#7c9151", power: "#3e482c", surface: "#ffffff", ink: "#232b18", grid: "#d2dbbb" };
+    ? { voltage: "#65bcff", current: "#ffba62", power: "#e7a4ff", surface: "#363f28", ink: "#e8ecdb", grid: "#4b5932" }
+    : { voltage: "#1265b8", current: "#b04c00", power: "#7d319c", surface: "#ffffff", ink: "#232b18", grid: "#d2dbbb" };
 
   const exportImage = async (format: "png" | "svg") => {
     const target = plotRef.current?.el;
@@ -63,7 +65,7 @@ export const MeasurementChart = ({ samples, rollingSeconds, theme }: Measurement
     });
   };
 
-  const toggleFreeze = () => setFrozenSamples((current) => current ? undefined : samples);
+  const toggleFreeze = () => setSnapshot(frozenSamples ? undefined : { samples, revision: chartRevision });
 
   return <section className="panel chart-panel">
     <div className="panel-heading">
@@ -86,18 +88,18 @@ export const MeasurementChart = ({ samples, rollingSeconds, theme }: Measurement
         { x: times, y: displayedSamples.map((sample) => sample.powerW), type: "scattergl", mode: "lines", name: t("power"), line: { color: colors.power, width: 2 }, yaxis: "y3", visible: traceVisible.power ? true : "legendonly" }
       ]}
       layout={{
-        autosize: true, height: 390, uirevision: "live-chart-v1", paper_bgcolor: colors.surface, plot_bgcolor: colors.surface, font: { color: colors.ink, family: "Inter, system-ui, sans-serif" },
+        autosize: true, height: 390, uirevision: chartRevision, paper_bgcolor: colors.surface, plot_bgcolor: colors.surface, font: { color: colors.ink, family: "Inter, system-ui, sans-serif" },
         // Keep just enough room for the two independent right-hand scales;
         // labels are placed above each scale rather than in the plot gutter.
         margin: { l: 52, r: 30, t: 30, b: 42 },
         legend: { orientation: "h", y: 1.16, uirevision: "live-chart-legend-v1" },
         xaxis: { domain: [0, 0.95], gridcolor: colors.grid, zerolinecolor: colors.grid, tickformat: "%H:%M:%S" },
-        yaxis: { title: "V", gridcolor: colors.grid, zerolinecolor: colors.grid, fixedrange: false },
-        yaxis2: { overlaying: "y", side: "right", showgrid: false, fixedrange: false, visible: hasSamples },
-        yaxis3: { overlaying: "y", anchor: "free", side: "right", position: 0.985, showgrid: false, fixedrange: false, visible: hasSamples },
+        yaxis: { title: { text: "V", font: { color: colors.voltage } }, tickfont: { color: colors.voltage }, gridcolor: colors.grid, zerolinecolor: colors.grid, fixedrange: false },
+        yaxis2: { overlaying: "y", side: "right", tickfont: { color: colors.current }, showgrid: false, fixedrange: false, visible: hasSamples },
+        yaxis3: { overlaying: "y", anchor: "free", side: "right", position: 0.985, tickfont: { color: colors.power }, showgrid: false, fixedrange: false, visible: hasSamples },
         annotations: hasSamples ? [
-          { text: "A", xref: "paper", yref: "paper", x: 0.95, y: 1.04, showarrow: false, font: { color: colors.ink, size: 13 }, xanchor: "center", yanchor: "bottom" },
-          { text: "W", xref: "paper", yref: "paper", x: 0.985, y: 1.04, showarrow: false, font: { color: colors.ink, size: 13 }, xanchor: "center", yanchor: "bottom" }
+          { text: "A", xref: "paper", yref: "paper", x: 0.95, y: 1.04, showarrow: false, font: { color: colors.current, size: 13 }, xanchor: "center", yanchor: "bottom" },
+          { text: "W", xref: "paper", yref: "paper", x: 0.985, y: 1.04, showarrow: false, font: { color: colors.power, size: 13 }, xanchor: "center", yanchor: "bottom" }
         ] : [],
         hovermode: "x unified"
       }}
